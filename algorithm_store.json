@@ -1,6 +1,6 @@
 {
   "name": "coxph",
-  "image": "ghcr.io/maastrichtu-cds/v6-coxph-standard-coxph",
+  "image": "ghcr.io/strongaya/v6-cox-ph-phase1-algorithm-improvements",
   "vantage6_version": "4.14",
   "partitioning": "horizontal",
   "functions": [
