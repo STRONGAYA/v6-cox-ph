@@ -7,9 +7,14 @@ shared ``prepare_node_data`` step, in this order::
 
     ensure_spawned_by_central -> load_privacy_settings
     -> (encode_covariates, validate_expl_vars, where covariates are used)
-    -> drop_incomplete_rows -> validate_survival_columns
+    -> drop_incomplete_rows -> check_survival_columns_present
+    (column existence only — a request-level check, safe before the
+    thresholds)
     -> select_rows (hook) -> check_sample_size
-    -> check_category_sizes (only when the threshold was met)
+    -> (only when the threshold was met) check_category_sizes
+    -> validate_survival_columns (the value rules — after the thresholds,
+    so a below-threshold subpopulation cannot be probed through the error
+    type)
     -> (validate_iteration_input, perform_iteration only)
     -> prepare_time_column -> (function-specific work; perform_iteration
     builds its risk sets with guarded_risk_set_aggregates)
@@ -824,9 +829,12 @@ def prepare_node_data(
         ``ensure_spawned_by_central`` -> ``load_privacy_settings``
         -> ``encode_covariates`` (when covariates are given)
         -> ``validate_expl_vars`` (when covariates are given)
-        -> ``drop_incomplete_rows`` -> ``validate_survival_columns``
+        -> ``drop_incomplete_rows`` -> ``check_survival_columns_present``
+        (column existence only — a request-level check)
         -> ``select_rows`` (hook) -> ``check_sample_size``
-        -> ``check_category_sizes`` (only when the threshold was met)
+        -> (only when the threshold was met) ``check_category_sizes``
+        -> ``validate_survival_columns`` (the value rules, after the
+        thresholds)
 
     Every partial calls this so that all aggregates central combines come
     from the same row set on each node. The threshold failure behaviour
@@ -871,7 +879,12 @@ def prepare_node_data(
         cols.extend(covariates.terms)
     df = drop_incomplete_rows(df, cols)
 
-    validate_survival_columns(df, time_col, outcome_col)
+    # Column existence is a request-level check (the names come from the
+    # request) and may run before the thresholds. The value rules of
+    # validate_survival_columns are data-dependent and run only after them,
+    # below: raised earlier they would reveal whether a below-threshold
+    # subpopulation holds a negative time or a non-0/1 outcome.
+    check_survival_columns_present(df, time_col, outcome_col)
 
     df = select_rows(df)
 
@@ -883,6 +896,11 @@ def prepare_node_data(
         # was met: a node below it is refused for that reason alone.
         check_category_sizes(df, outcome, covariates, settings)
 
+        # The survival-column value rules run only now, after every
+        # threshold: a below-threshold node was already refused above for
+        # that reason alone, so the error type can no longer be used to
+        # probe the values of a small subpopulation.
+        validate_survival_columns(df, time_col, outcome_col)
     return df, settings, threshold_met
 
 
@@ -1104,6 +1122,26 @@ def quantise_wire_aggregates(agg1, agg2, agg3):
     )
 
 
+def check_survival_columns_present(df: pd.DataFrame, time_col: str, outcome_col: Optional[str]) -> None:
+    """Check that the requested survival columns exist (request-level check).
+
+    Only the column *names* are checked — they come from the request, so
+    this may safely run before every threshold. The value rules live in
+    ``validate_survival_columns`` and run only after the thresholds passed:
+    raised earlier, they would tell a researcher whether a below-threshold
+    subpopulation holds, for example, a negative time or a non-0/1 outcome.
+
+    Raises
+    ------
+    UserInputError
+        When the time or outcome column is missing.
+    """
+    if time_col not in df.columns:
+        raise UserInputError(f"Time column '{time_col}' not found in data columns.")
+    if outcome_col is not None and outcome_col not in df.columns:
+        raise UserInputError(f"Outcome column '{outcome_col}' not found in data columns.")
+
+
 def validate_survival_columns(df: pd.DataFrame, time_col: str, outcome_col: Optional[str]) -> None:
     """Validate the survival columns on the prepared frame.
 
@@ -1112,11 +1150,19 @@ def validate_survival_columns(df: pd.DataFrame, time_col: str, outcome_col: Opti
     ``UserInputError`` — it is a user-input problem that no fallback may
     hide. Error messages name columns and dtypes, never data values.
 
+    Call this only **after** the sample-size thresholds passed (inside the
+    ``threshold_met`` branch of ``prepare_node_data``): the value rules are
+    data-dependent, and raised before a threshold they would be an oracle
+    about the values a below-threshold subpopulation holds.
+
     Raises
     ------
     UserInputError
         On any validation failure.
     """
+    # The existence checks are inlined (not delegated to
+    # ``check_survival_columns_present``) so the guard-order tests record
+    # exactly one call per step.
     if time_col not in df.columns:
         raise UserInputError(f"Time column '{time_col}' not found in data columns.")
 

@@ -221,12 +221,15 @@ deliberately runs glibc and unlocked to test the declared range.
   in order: ``ensure_spawned_by_central`` → ``load_privacy_settings`` →
   ``encode_covariates`` (when covariates are given) →
   ``validate_expl_vars`` (when covariates are given) →
-  ``drop_incomplete_rows`` → ``validate_survival_columns`` →
+  ``drop_incomplete_rows`` → ``check_survival_columns_present`` (column
+  existence only — a request-level check) →
   ``select_rows`` (the marked hook for project row selection) →
   ``check_sample_size`` → ``check_category_sizes`` (only when the threshold
-  was met) → the unlisted-code ``UserInputError`` (only when every threshold
-  passed). Do not reorder or skip any of them; the unit tests assert the
-  order. ``validate_iteration_input`` (``perform_iteration`` only) and
+  was met) → ``validate_survival_columns`` (the value rules, only when every
+  threshold passed — raised earlier they would be a per-value oracle about a
+  below-threshold subpopulation) → the unlisted-code ``UserInputError`` (only
+  when every threshold passed). Do not reorder or skip any of them; the unit
+  tests assert the order. ``validate_iteration_input`` (``perform_iteration`` only) and
   ``prepare_time_column`` run afterwards.
   ``perform_iteration`` builds its aggregates with the vectorised
   ``guarded_risk_set_aggregates`` (``searchsorted``/``bincount``/reverse

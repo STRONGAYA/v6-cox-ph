@@ -34,6 +34,7 @@ PrivacySettings = privacy_guards.PrivacySettings
 ResourceCaps = privacy_guards.ResourceCaps
 bin_times = privacy_guards.bin_times
 check_category_sizes = privacy_guards.check_category_sizes
+check_survival_columns_present = privacy_guards.check_survival_columns_present
 discrete_level_groups = privacy_guards.discrete_level_groups
 check_sample_size = privacy_guards.check_sample_size
 drop_incomplete_rows = privacy_guards.drop_incomplete_rows
@@ -644,6 +645,7 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
+            "check_survival_columns_present",
             "validate_survival_columns",
             "select_rows",
             "check_sample_size",
@@ -677,10 +679,11 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(df) == 200
@@ -700,10 +703,11 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert "sex[F]" in df.columns
@@ -716,10 +720,11 @@ class TestPrepareNodeData:
             "ensure_spawned_by_central",
             "load_privacy_settings",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
 
@@ -2161,3 +2166,79 @@ class TestDiscreteLevelGroups:
 
 def labels_count(groups, name):
     return sum(1 for n, _, _ in groups if n == name)
+
+
+@pytest.mark.unit
+class TestSurvivalValueChecksAfterThresholds:
+    """The survival-column value rules run only after the thresholds.
+
+    Raised before ``check_sample_size``, they would tell a researcher
+    whether a below-threshold subpopulation holds a negative time or a
+    non-0/1 outcome; the refusal must be the threshold in that case.
+    """
+
+    @pytest.fixture
+    def client(self):
+        from vantage6.algorithm.tools.mock_client import MockAlgorithmClient
+
+        return MockAlgorithmClient(
+            datasets=[[{"database": pd.DataFrame({"x": [1]}), "db_type": "csv"}]],
+            module="v6-cox-ph",
+            organization_ids=[1],
+        )
+
+    @pytest.fixture
+    def minimal_env(self, monkeypatch):
+        # Minimal level: the sample-size threshold is the binding guard.
+        monkeypatch.setenv("COXPH_PRIVACY_LEVEL", "minimal")
+        monkeypatch.delenv("SAMPLE_SIZE_THRESHOLD", raising=False)
+        monkeypatch.delenv("COXPH_TIME_BIN_WIDTH", raising=False)
+        monkeypatch.delenv("COXPH_MIN_RISK_SET_CHANGE", raising=False)
+        monkeypatch.delenv("COXPH_MIN_RISK_SET_SIZE", raising=False)
+
+    def _df(self, outcomes, times=None):
+        n = len(outcomes)
+        return pd.DataFrame(
+            {
+                "time": times if times is not None else [float(i) for i in range(1, n + 1)],
+                "event": outcomes,
+                "age": [50.0] * n,
+            }
+        )
+
+    def test_non_binary_outcome_above_threshold_raises_after_thresholds(self, client, minimal_env):
+        # Above the threshold the value rules do fire — but only once the
+        # thresholds passed.
+        outcomes = [1] * 100 + [0] * 90 + [2] * 10
+        with pytest.raises(UserInputError, match="must only contain 0 and 1"):
+            prepare_node_data(
+                client, self._df(outcomes), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+            )
+
+    def test_non_binary_outcome_below_threshold_is_refused_by_threshold(self, client, minimal_env):
+        # A few rows holding a non-0/1 outcome: the refusal must be the
+        # threshold, never a value-dependent UserInputError.
+        _, _, threshold_met = prepare_node_data(
+            client, self._df([2] * 5), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_negative_time_below_threshold_is_refused_by_threshold(self, client, minimal_env):
+        df = self._df([1] * 5, times=[-1.0] * 5)
+        _, _, threshold_met = prepare_node_data(
+            client, df, "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_negative_time_above_threshold_raises_after_thresholds(self, client, minimal_env):
+        df = self._df([1] * 100 + [0] * 100)
+        df.loc[df.index[:5], "time"] = -1.0
+        with pytest.raises(UserInputError, match="negative"):
+            prepare_node_data(client, df, "time", "event", resolve_expl_vars(["age"]), need_outcome=True)
+
+    def test_missing_time_column_is_a_request_level_error(self, client, minimal_env):
+        # Column existence is request-level and may fire before the thresholds.
+        df = self._df([1] * 5)
+        df = df.rename(columns={"time": "duration"})
+        with pytest.raises(UserInputError, match="Time column 'time' not found"):
+            prepare_node_data(client, df, "time", "event", resolve_expl_vars(["age"]), need_outcome=True)
