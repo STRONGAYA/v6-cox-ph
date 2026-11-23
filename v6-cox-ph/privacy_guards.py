@@ -30,12 +30,15 @@ via ``get_env_var``:
 
   - ``"minimal"``: ``reconstruction_row_factor`` 1 (off),
     ``min_time_event_count`` 1 (off), ``aggregate_sig_figs`` off (``None``),
-    ``min_risk_set_size`` off (``None``).
+    ``min_risk_set_size`` off (``None``), ``plain_covariate_level_limit``
+    off (``None``).
   - ``"standard"``: ``reconstruction_row_factor`` 10,
     ``min_time_event_count`` 2, ``aggregate_sig_figs`` 6,
-    ``min_risk_set_size`` 50 (the reconstruction bound ``factor * k``).
+    ``min_risk_set_size`` 50 (the reconstruction bound ``factor * k``),
+    ``plain_covariate_level_limit`` 10.
   - ``"strict"``: ``reconstruction_row_factor`` 20, ``min_time_event_count``
-    5, ``aggregate_sig_figs`` 4, ``min_risk_set_size`` 100.
+    5, ``aggregate_sig_figs`` 4, ``min_risk_set_size`` 100,
+    ``plain_covariate_level_limit`` 25.
 
   Each knob can also be set individually; an explicitly set, non-empty
   variable beats the level preset:
@@ -61,6 +64,16 @@ via ``get_env_var``:
   while the floor is in effect (see ``check_sample_size``): a node that
   small would have (nearly) its whole content inside the smallest released
   risk set, which the floor alone cannot hide.
+- ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` (int >= 2; an empty string disables
+  it) — a plain explanatory variable with at most this many distinct values
+  is treated as discrete: every distinct value becomes a restricted group
+  in the risk-set guard (``restricted_groups``) and gets its own
+  category-size check, so a 0/1 or other low-cardinality column cannot
+  isolate a single leaver through the differences of the released
+  ``S1``/``S2`` sums. Scored entries are always treated this way, because
+  their levels come from the request; categorical entries are guarded per
+  category as before. Off at ``minimal``, 10 at ``standard``, 25 at
+  ``strict``.
 
 The released risk-set aggregates are additionally quantised to float32
 precision (about 7 significant figures) at serialisation — always on, applied
@@ -117,6 +130,7 @@ ENV_PRIVACY_LEVEL = "COXPH_PRIVACY_LEVEL"
 ENV_RECONSTRUCTION_ROW_FACTOR = "COXPH_RECONSTRUCTION_ROW_FACTOR"
 ENV_MIN_TIME_EVENT_COUNT = "COXPH_MIN_TIME_EVENT_COUNT"
 ENV_AGGREGATE_SIG_FIGS = "COXPH_AGGREGATE_SIG_FIGS"
+ENV_PLAIN_COVARIATE_LEVEL_LIMIT = "COXPH_PLAIN_COVARIATE_LEVEL_LIMIT"
 ENV_MAX_COVARIATES = "COXPH_MAX_COVARIATES"
 ENV_MAX_GRID_POINTS = "COXPH_MAX_GRID_POINTS"
 ENV_CURVE_TIME_SIG_FIGS = "COXPH_CURVE_TIME_SIG_FIGS"
@@ -153,6 +167,7 @@ class _LevelPreset(TypedDict):
     min_time_event_count: int
     aggregate_sig_figs: Optional[int]
     min_risk_set_size: Optional[int]
+    plain_covariate_level_limit: Optional[int]
 
 
 PRIVACY_LEVEL_PRESETS: dict[str, _LevelPreset] = {
@@ -161,18 +176,21 @@ PRIVACY_LEVEL_PRESETS: dict[str, _LevelPreset] = {
         "min_time_event_count": 1,
         "aggregate_sig_figs": None,
         "min_risk_set_size": None,
+        "plain_covariate_level_limit": None,
     },
     "standard": {
         "reconstruction_row_factor": 10,
         "min_time_event_count": 2,
         "aggregate_sig_figs": 6,
         "min_risk_set_size": 50,
+        "plain_covariate_level_limit": 10,
     },
     "strict": {
         "reconstruction_row_factor": 20,
         "min_time_event_count": 5,
         "aggregate_sig_figs": 4,
         "min_risk_set_size": 100,
+        "plain_covariate_level_limit": 25,
     },
 }
 
@@ -188,12 +206,14 @@ class PrivacySettings(BaseModel):
     directly and bypass that decoding, so it is not used.
 
     ``privacy_level`` records which hardening bundle was selected. The
-    four knobs the level prescribes — ``reconstruction_row_factor``,
-    ``min_time_event_count``, ``aggregate_sig_figs`` and
-    ``min_risk_set_size`` — are resolved in ``load_privacy_settings``: an
-    explicitly set, non-empty environment variable beats the level
-    preset, and an empty ``COXPH_AGGREGATE_SIG_FIGS`` or
-    ``COXPH_MIN_RISK_SET_SIZE`` switches that knob off (``None``).
+    five knobs the level prescribes — ``reconstruction_row_factor``,
+    ``min_time_event_count``, ``aggregate_sig_figs``, ``min_risk_set_size``
+    and ``plain_covariate_level_limit`` — are resolved in
+    ``load_privacy_settings``: an explicitly set, non-empty environment
+    variable beats the level preset, and an empty
+    ``COXPH_AGGREGATE_SIG_FIGS``, ``COXPH_MIN_RISK_SET_SIZE`` or
+    ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` switches that knob off
+    (``None``).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -206,6 +226,7 @@ class PrivacySettings(BaseModel):
     min_time_event_count: int = Field(default=2, ge=1)
     aggregate_sig_figs: Optional[int] = Field(default=6, ge=1)
     min_risk_set_size: Optional[int] = Field(default=None, ge=1)
+    plain_covariate_level_limit: Optional[int] = Field(default=None, ge=2)
 
     @field_validator("privacy_level")
     @classmethod
@@ -284,15 +305,16 @@ def load_privacy_settings() -> PrivacySettings:
 
     The hardening knobs are resolved per knob: an explicitly set, non-empty
     environment variable beats the ``COXPH_PRIVACY_LEVEL`` preset, and an
-    empty ``COXPH_AGGREGATE_SIG_FIGS`` or ``COXPH_MIN_RISK_SET_SIZE``
-    disables that knob.
+    empty ``COXPH_AGGREGATE_SIG_FIGS``, ``COXPH_MIN_RISK_SET_SIZE`` or
+    ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` disables that knob.
 
     Returns
     -------
     PrivacySettings
         Validated settings. ``time_bin_width`` is ``None`` when binning is
-        disabled; ``aggregate_sig_figs`` and ``min_risk_set_size`` are
-        ``None`` when the respective knob is disabled.
+        disabled; ``aggregate_sig_figs``, ``min_risk_set_size`` and
+        ``plain_covariate_level_limit`` are ``None`` when the respective
+        knob is disabled.
 
     Raises
     ------
@@ -345,6 +367,11 @@ def load_privacy_settings() -> PrivacySettings:
         preset["min_risk_set_size"],
         ENV_MIN_RISK_SET_SIZE,
     )
+    plain_covariate_level_limit = _resolve_optional_knob(
+        get_env_var(ENV_PLAIN_COVARIATE_LEVEL_LIMIT, default=None),
+        preset["plain_covariate_level_limit"],
+        ENV_PLAIN_COVARIATE_LEVEL_LIMIT,
+    )
 
     try:
         return PrivacySettings(
@@ -356,6 +383,7 @@ def load_privacy_settings() -> PrivacySettings:
             min_time_event_count=min_time_event_count,
             aggregate_sig_figs=aggregate_sig_figs,
             min_risk_set_size=min_risk_set_size,
+            plain_covariate_level_limit=plain_covariate_level_limit,
         )
     except ValidationError as e:
         # The message is formatted without the offending input; the chained
@@ -637,64 +665,147 @@ def encode_covariates(
     return out
 
 
-def check_category_sizes(
+def discrete_level_groups(
     df: pd.DataFrame,
-    outcome_col: Optional[str],
     covariates: Optional[ResolvedCovariates],
     settings: PrivacySettings,
-) -> None:
-    """Check that every category of every categorical covariate is large enough.
+) -> list[tuple[str, Optional[str], np.ndarray]]:
+    """The boolean mask of every discrete level the released sums can isolate.
 
-    Every category — the reference included — must have strictly more rows
-    and more events than ``settings.sample_size_threshold`` on the analysed
-    rows, the same comparison ``check_sample_size`` uses. An empty category
-    fails as well: a zero is a disclosure too.
+    A 0/1 (or other low-cardinality) term lets a reader separate the
+    released risk-set sums into the rows taking one value of the column and
+    the rest — so a single leaver with the value 1 can be isolated through
+    the differences of the released S1/S2 sums even when every released
+    window covers at least ``k`` rows. The risk-set guard must therefore
+    hold the same jump/floor guarantees for each such level as for the
+    whole node. This returns one mask per level of:
 
-    The rows must also reach the reconstruction admission bound
-    (``_admission_bound``) — the same bound ``check_sample_size`` applies to
-    whole nodes. A category's members are jointly isolated in the released
-    risk-set sums (the 0/1 indicator term restricts S0/S1/S2 to them, and the
-    first grid point is always released), so a category that small would be
-    reconstructable member-by-member exactly as a small node is; the
-    participation threshold alone does not bound that.
+    - every category of every categorical covariate (reference included) —
+      the indicator-term masks;
+    - every distinct score of every scored entry — a scores spec is an
+      explicit discretisation of the variable, so its levels are always
+      guarded (at every privacy level);
+    - every distinct value of every plain covariate with at most
+      ``settings.plain_covariate_level_limit`` distinct values (``None``
+      disables this; the limit is part of the privacy-level bundle, an
+      empty ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` switches it off).
 
-    The error names the variable, the category label and the configured
-    bounds, never the count.
+    Each group is ``(variable, label, mask)``. ``label`` is safe to echo in
+    an error message when it comes from the request (the category label or
+    the score); for a plain covariate's value it is ``None`` — a data value
+    is never echoed, the message names the variable only.
 
-    Raises
-    ------
-    PrivacyThresholdViolation
-        When a category does not exceed the threshold or reach the
-        admission bound.
+    The frame must already be prepared (incomplete rows dropped), so the
+    masks line up with the rows the partials analyse.
     """
+    groups: list[tuple[str, Optional[str], np.ndarray]] = []
     if covariates is None:
-        return
-    threshold = settings.sample_size_threshold
-    admission_bound = _admission_bound(settings)
+        return groups
     for entry in covariates.categorical:
         if entry.name not in df.columns:
             continue  # validate_expl_vars already refused the missing column
         term_columns = [f"{entry.name}[{label}]" for label in entry.categories if label != entry.reference]
         if not all(term in df.columns for term in term_columns):
             continue
-        masks = {label: df[f"{entry.name}[{label}]"] == 1.0 for label in entry.categories if label != entry.reference}
-        masks[entry.reference] = (df[term_columns] == 0.0).all(axis=1)
-        for label, mask in masks.items():
-            n_rows = int(mask.sum())
-            if n_rows <= threshold or n_rows < admission_bound:
+        for label in entry.categories:
+            if label == entry.reference:
+                continue
+            groups.append((entry.name, label, df[f"{entry.name}[{label}]"].to_numpy(dtype=float) == 1.0))
+        groups.append((entry.name, entry.reference, (df[term_columns].to_numpy(dtype=float) == 0.0).all(axis=1)))
+    for entry in covariates.scored:
+        if entry.name not in df.columns:
+            continue
+        values = df[entry.name].to_numpy(dtype=float)
+        for score in sorted({float(s) for s in entry.scores.values()}):
+            groups.append((entry.name, f"score {score:g}", values == score))
+    limit = settings.plain_covariate_level_limit
+    if limit is not None:
+        for name in covariates.plain:
+            if name not in df.columns:
+                continue
+            values = df[name].to_numpy(dtype=float)
+            levels = np.unique(values[np.isfinite(values)])
+            if len(levels) <= limit:
+                for level in levels:
+                    # The level is a data value: the label stays None so no
+                    # error message can echo it.
+                    groups.append((name, None, values == level))
+    return groups
+
+
+def restricted_group_masks(
+    df: pd.DataFrame,
+    covariates: Optional[ResolvedCovariates],
+    settings: PrivacySettings,
+) -> list[np.ndarray]:
+    """The ``restricted_groups`` masks for ``guarded_risk_set_aggregates``.
+
+    One boolean mask per discrete level of ``discrete_level_groups``: the
+    risk-set walk then holds a grid point while any level — or its
+    complement — has fewer than ``k`` members leaving since the held point
+    (or fewer than the floor at risk), exactly as for the whole node.
+    """
+    return [mask for _, _, mask in discrete_level_groups(df, covariates, settings)]
+
+
+def check_category_sizes(
+    df: pd.DataFrame,
+    outcome_col: Optional[str],
+    covariates: Optional[ResolvedCovariates],
+    settings: PrivacySettings,
+) -> None:
+    """Check that every discrete level of every covariate is large enough.
+
+    Every category of every categorical covariate (reference included),
+    every distinct score of every scored entry and — when
+    ``plain_covariate_level_limit`` is set — every distinct value of every
+    low-cardinality plain covariate must have strictly more rows and more
+    events than ``settings.sample_size_threshold`` on the analysed rows,
+    the same comparison ``check_sample_size`` uses. An empty level fails as
+    well: a zero is a disclosure too.
+
+    The rows must also reach the reconstruction admission bound
+    (``_admission_bound``) — the same bound ``check_sample_size`` applies to
+    whole nodes. A level's members are jointly isolated in the released
+    risk-set sums (the 0/1 or level indicator restricts S0/S1/S2 to them,
+    and the first grid point is always released), so a level that small
+    would be reconstructable member-by-member exactly as a small node is;
+    the participation threshold alone does not bound that.
+
+    The error names the variable, the category label or score (both from
+    the request) and the configured bounds, never the count — and never a
+    plain covariate's value, which is data.
+
+    Raises
+    ------
+    PrivacyThresholdViolation
+        When a level does not exceed the threshold or reach the admission
+        bound.
+    """
+    if covariates is None:
+        return
+    threshold = settings.sample_size_threshold
+    admission_bound = _admission_bound(settings)
+    for name, label, mask in discrete_level_groups(df, covariates, settings):
+        if label is not None:
+            where = f"Category '{label}' of explanatory variable '{name}'"
+        else:
+            where = f"A distinct value of explanatory variable '{name}'"
+        n_rows = int(mask.sum())
+        if n_rows <= threshold or n_rows < admission_bound:
+            raise PrivacyThresholdViolation(
+                f"{where} does not meet the "
+                f"configured sample-size threshold {threshold} and admission bound "
+                f"{admission_bound} (rows and events must both exceed the threshold; "
+                f"rows must also reach the admission bound)."
+            )
+        if outcome_col is not None:
+            n_events = int((mask & (df[outcome_col] == 1)).sum())
+            if n_events <= threshold:
                 raise PrivacyThresholdViolation(
-                    f"Category '{label}' of explanatory variable '{entry.name}' does not meet the "
-                    f"configured sample-size threshold {threshold} and admission bound "
-                    f"{admission_bound} (rows and events must both exceed the threshold; "
-                    f"rows must also reach the admission bound)."
+                    f"{where} does not exceed the "
+                    f"configured sample-size threshold {threshold} (rows and events must both be greater)."
                 )
-            if outcome_col is not None:
-                n_events = int((mask & (df[outcome_col] == 1)).sum())
-                if n_events <= threshold:
-                    raise PrivacyThresholdViolation(
-                        f"Category '{label}' of explanatory variable '{entry.name}' does not exceed the "
-                        f"configured sample-size threshold {threshold} (rows and events must both be greater)."
-                    )
 
 
 def prepare_node_data(
@@ -806,16 +917,18 @@ def guarded_risk_set_aggregates(
     risk-set size.
 
     ``restricted_groups`` extends the same walk to researcher-defined
-    groups (the categories of the categorical covariates, reference
-    included). The 0/1 indicator term of a category lets a reader separate
-    the released sums into the group's members and the rest, so the walk
-    holds a grid point while any group — or its complement — has fewer
-    than ``k`` members leaving since the held point (its jump guard) or
-    fewer than the floor members at risk (its floor). Released differences
-    then involve 0 or at least ``k`` members of any category, and released
-    group risk sets hold at least the floor — the same guarantee the total
-    counts give, so category-restricted sums are no finer than the
-    whole-node sums.
+    groups: every discrete level of the model's covariates (the categories
+    of the categorical covariates, reference included; every distinct
+    score of a scored entry; every distinct value of a plain covariate
+    within ``plain_covariate_level_limit`` — see ``discrete_level_groups``).
+    A 0/1 or level indicator lets a reader separate the released sums into
+    the group's members and the rest, so the walk holds a grid point while
+    any group — or its complement — has fewer than ``k`` members leaving
+    since the held point (its jump guard) or fewer than the floor members
+    at risk (its floor). Released differences then involve 0 or at least
+    ``k`` members of any discrete level, and released group risk sets hold
+    at least the floor — the same guarantee the total counts give, so
+    level-restricted sums are no finer than the whole-node sums.
 
     Complexity: O(N·p²) compute and O(N·p + T·p²) memory, instead of T×N
     boolean masks.
@@ -836,8 +949,8 @@ def guarded_risk_set_aggregates(
         The absolute floor on the size of a released risk set; ``None``
         disables the floor. Only effective when ``k > 1``.
     restricted_groups : list of array-like | None
-        Boolean masks (length N), one per category of the categorical
-        covariates (reference included): the rows of each researcher-
+        Boolean masks (length N), one per discrete level of the covariates
+        (see ``restricted_group_masks``): the rows of each researcher-
         defined group. ``None`` disables the group holds.
 
     Returns

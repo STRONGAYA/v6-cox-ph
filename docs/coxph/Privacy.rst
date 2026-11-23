@@ -98,8 +98,14 @@ raises ``PrivacyThresholdViolation`` and the run fails closed. An empty
 category fails as well: a zero is a disclosure too. The check is needed
 with many-level variables, where a rare level would otherwise slip
 through the node-wide threshold; researchers group rare codes into a
-shared category. Scored (ordinal) variables are numeric covariates and
-get no category check.
+shared category. The same per-level check applies to every distinct score
+of a scored (ordinal) entry — a scores spec is an explicit discretisation
+— and, when ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` is set, to every
+distinct value of a plain covariate within that many levels (see
+Discrete-level groups above): a plain 0/1 column is a category in
+everything but its spec. The error names the variable and the request-
+level label or score, never a data value of a plain covariate and never a
+count.
 
 A code the spec does not list is treated as missing: the row is dropped
 with the other incomplete rows. When every threshold still passes, the
@@ -137,6 +143,39 @@ In ``perform_iteration``, walking the requested time grid, if moving from
 individuals from the node's risk set, the node keeps using ``R(t_i)``
 ("hold"). Consecutive shared aggregates therefore differ by 0 or by at
 least ``k`` individuals.
+
+Discrete-level groups
+~~~~~~~~~~~~~~~~~~~~~
+
+The jump guard alone does not stop single-leaver recovery when a covariate
+takes few distinct values. A 0/1 column is the worst case: differencing
+the released ``S1`` between two grid points gives the number of leavers in
+the window with the value 1, and if that number is 1, the ``S2``
+cross-term difference with any other covariate is exactly that one
+leaver's value of the other covariate — individual-level information from
+a window that still covers ``k`` or more rows. The same applies to every
+distinct score of a ``scores`` spec (``{"rare_code": 1, "other": 0}``
+turns any categorical into an unguarded indicator) and to every distinct
+value of a plain covariate below a configured number of levels.
+
+The guard therefore extends the same hold to every *discrete level* of
+the model's covariates (``discrete_level_groups``): every category of a
+categorical covariate (reference included), every distinct score of a
+scored entry, and — when ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` is set —
+every distinct value of a plain covariate with at most that many distinct
+values. While any level (or its complement) has fewer than ``k`` members
+leaving since the held point — or fewer than the floor at risk — the grid
+point is held, exactly as for the whole node. The level sizes are also
+checked by ``check_category_sizes`` (below), so a level too small to
+release is refused outright. At ``minimal`` the plain-covariate limit is
+off (scored levels are always guarded); at ``standard`` it is 10, at
+``strict`` 25.
+
+**Residual risk:** the overlap of two discrete levels (the ``S2[a, b]``
+cross-term at ``beta = 0``) can still show a count of 1 inside a released
+window — a smaller attribute disclosure of the joint membership of two
+levels. Guarding every pair of levels would hold most of the grid; the
+residual is accepted and recorded here.
 
 Risk-set size floor
 ~~~~~~~~~~~~~~~~~~~
@@ -302,6 +341,7 @@ Variable                            Type        Default
 ``COXPH_MIN_TIME_EVENT_COUNT``      int         (preset)
 ``COXPH_AGGREGATE_SIG_FIGS``        int         (preset)
 ``COXPH_MIN_RISK_SET_SIZE``         int         (preset)
+``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` int       (preset)
 ``COXPH_MAX_COVARIATES``            int         20
 ``COXPH_MAX_GRID_POINTS``           int         1000
 ``COXPH_CURVE_TIME_SIG_FIGS``       int         6
@@ -310,25 +350,30 @@ Variable                            Type        Default
 
 ``COXPH_PRIVACY_LEVEL`` is the primary variable: the one variable a node
 administrator sets to choose the hardening level. The level presets the
-four hardening settings:
+five hardening settings:
 
-============ ========== ================ ========= ==================
-Level        Row factor Min. time events Sig. figs Min. risk-set size
-============ ========== ================ ========= ==================
-``minimal``  off        off              off       off
-``standard`` 10         2                6         50
-``strict``   20         5                4         100
-============ ========== ================ ========= ==================
+============ ========== ================ ========= ================== =================
+Level        Row factor Min. time events Sig. figs Min. risk-set size Plain level limit
+============ ========== ================ ========= ================== =================
+``minimal``  off        off              off       off                off
+``standard`` 10         2                6         50                 10
+``strict``   20         5                4         100                25
+============ ========== ================ ========= ================== =================
 
 ``minimal`` applies only the mandatory guards (sample-size threshold,
-``k``, tail censoring, jump guard); it is meant for validation studies, not
-for sensitive data. Four advanced overrides each beat the level preset
-when set: ``COXPH_RECONSTRUCTION_ROW_FACTOR`` (int, at least 1),
+``k``, tail censoring, jump guard, the category and scored-level checks);
+it is meant for validation studies, not for sensitive data. Five advanced
+overrides each beat the level preset when set:
+``COXPH_RECONSTRUCTION_ROW_FACTOR`` (int, at least 1),
 ``COXPH_MIN_TIME_EVENT_COUNT`` (int, at least 1),
 ``COXPH_AGGREGATE_SIG_FIGS`` (int, at least 1; an empty string disables
-rounding) and ``COXPH_MIN_RISK_SET_SIZE`` (int, at least 1; an empty string
-disables the floor). Precedence is: an explicitly set variable beats the
-level preset, which beats the built-in default. A node administrator
+rounding), ``COXPH_MIN_RISK_SET_SIZE`` (int, at least 1; an empty string
+disables the floor) and ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` (int, at
+least 2; an empty string disables it — a plain covariate is then treated
+as continuous and its levels are not guarded, which re-opens the
+single-leaver recovery of Discrete-level groups). Precedence is: an
+explicitly set variable beats the level preset, which beats the built-in
+default. A node administrator
 normally sets nothing — the default ``standard`` level applies. The two
 caps, ``COXPH_CURVE_TIME_SIG_FIGS`` and ``COXPH_MAX_HELD_EVENT_FRACTION``
 are central-side; see Resource caps, Curve time-key coarsening and
@@ -444,15 +489,22 @@ planned for a future release.
 
 **Differencing — mitigated.**
 The risk-set jump guard prevents an aggregator from differencing consecutive
-shared aggregates to isolate fewer than ``k`` records. **Residual risk:**
-a data-station manager who changes the dataset between tasks could still
-differencing across runs; data-station managers should not be allowed to
-run tasks directly.
+shared aggregates to isolate fewer than ``k`` records, and the discrete-level
+groups (above) extend the same hold to every category, scored level and
+low-cardinality plain-covariate value, so a 0/1 column can no longer isolate
+a single leaver through the ``S1``/``S2`` differences. **Residual risks:**
+the ``S2[a, b]`` cross-term of two discrete levels can still show a count of
+1 inside a released window (a smaller joint-membership disclosure, recorded
+under Discrete-level groups); and a data-station manager who changes the
+dataset between tasks could still difference across runs — data-station
+managers should not be allowed to run tasks directly.
 
 **Deep Leakage from Gradients (DLG) — mitigated.**
 The shared ``S0/S1/S2`` aggregates are sums over risk sets of at least
 ``k`` individuals, not per-record gradients. DLG-style reconstruction from
-these aggregates would recover groups rather than individuals. The central
+these aggregates recovers groups rather than individuals — with the
+discrete-level holds above, no discrete level of a covariate can be
+separated out below ``k`` either. The central
 aggregator should nonetheless be treated as a trusted party until
 differential privacy or secure aggregation is in place (see the residual
 risk under Reconstruction above).
