@@ -36,6 +36,7 @@ ResourceCaps = privacy_guards.ResourceCaps
 bin_times = privacy_guards.bin_times
 check_category_sizes = privacy_guards.check_category_sizes
 check_request_against_schema = privacy_guards.check_request_against_schema
+check_survival_columns_present = privacy_guards.check_survival_columns_present
 discrete_level_groups = privacy_guards.discrete_level_groups
 check_sample_size = privacy_guards.check_sample_size
 drop_incomplete_rows = privacy_guards.drop_incomplete_rows
@@ -52,8 +53,8 @@ merged_time_map = privacy_guards.merged_time_map
 prepare_node_data = privacy_guards.prepare_node_data
 prepare_time_column = privacy_guards.prepare_time_column
 quantise_wire_aggregates = privacy_guards.quantise_wire_aggregates
-restricted_group_masks = privacy_guards.restricted_group_masks
 recode_outcome = privacy_guards.recode_outcome
+restricted_group_masks = privacy_guards.restricted_group_masks
 coerce_time_column = privacy_guards.coerce_time_column
 coerce_covariates = privacy_guards.coerce_covariates
 normalise_stratification = privacy_guards.normalise_stratification
@@ -743,11 +744,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]:
             original = getattr(privacy_guards, name)
 
@@ -780,11 +782,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(df) == 200
@@ -807,11 +810,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert "sex[F]" in df.columns
@@ -826,11 +830,12 @@ class TestPrepareNodeData:
             "mask_unnecessary_variables",
             "coerce_time_column",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
 
@@ -860,11 +865,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(df) == 200
@@ -898,11 +904,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(df) == 200
@@ -970,11 +977,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(out) == 200
@@ -1253,12 +1261,51 @@ class TestOutcomeCodes:
         assert out["event"].sum() == 100
         assert set(out["event"].unique()) == {0.0, 1.0}
 
-    def test_without_mapping_iri_outcome_is_rejected(self, client, minimal_env):
+    def test_without_mapping_iri_outcome_is_refused_by_threshold_not_error(self, client, minimal_env):
+        # A text outcome column without outcome codes holds no 0/1 values, so
+        # no events count and the sample-size threshold refuses the node.
+        # The value rules run only after the thresholds: no UserInputError may
+        # fire here, because the error type would reveal the values a
+        # (possibly below-threshold) subpopulation holds.
         outcomes = [f"{NCIT}C99799"] * 100 + [f"{NCIT}C37987"] * 100
-        with pytest.raises(UserInputError, match="must be numeric or boolean"):
+        _, _, threshold_met = prepare_node_data(
+            client, self._df(outcomes), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_non_binary_outcome_above_threshold_raises_after_thresholds(self, client, minimal_env):
+        # Above the threshold the value rules do fire — but only once the
+        # thresholds passed, so the error never describes a below-threshold
+        # subpopulation.
+        outcomes = [1] * 100 + [0] * 90 + [2] * 10
+        with pytest.raises(UserInputError, match="must only contain 0 and 1"):
             prepare_node_data(
                 client, self._df(outcomes), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
             )
+
+    def test_non_binary_outcome_below_threshold_is_refused_by_threshold(self, client, minimal_env):
+        # Stratify down to a few rows holding a non-0/1 outcome: the refusal
+        # must be the threshold, never a value-dependent UserInputError.
+        outcomes = [2] * 5
+        _, _, threshold_met = prepare_node_data(
+            client, self._df(outcomes), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_negative_time_below_threshold_is_refused_by_threshold(self, client, minimal_env):
+        # Same for negative times in a below-threshold subpopulation.
+        df = self._df([1] * 5)
+        df["time"] = [-1.0] * 5
+        _, _, threshold_met = prepare_node_data(
+            client, df, "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_negative_time_above_threshold_raises_after_thresholds(self, client, minimal_env):
+        df = self._df([1] * 100 + [0] * 100)
+        df.loc[df.index[:5], "time"] = -1.0
+        with pytest.raises(UserInputError, match="negative"):
+            prepare_node_data(client, df, "time", "event", resolve_expl_vars(["age"]), need_outcome=True)
 
     def test_missing_rows_count_against_threshold(self, client, minimal_env):
         """Rows with a missing code do not count: k-1/k refuse, k+1 passes."""
