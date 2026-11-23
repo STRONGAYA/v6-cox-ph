@@ -660,10 +660,10 @@ The shared ``S0/S1/S2`` aggregates are sums over risk sets of at least
 ``k`` individuals, not per-record gradients. DLG-style reconstruction from
 these aggregates recovers groups rather than individuals — with the
 discrete-level holds above, no discrete level of a covariate can be
-separated out below ``k`` either. The central
-aggregator should nonetheless be treated as a trusted party until
-differential privacy or secure aggregation is in place (see the residual
-risk under Reconstruction above).
+separated out below ``k`` either. The central aggregator should nonetheless
+be treated as a trusted party until differential privacy or secure
+aggregation is in place (see the residual risk under Reconstruction
+above).
 
 **Generative Adversarial Networks (GAN) — low risk.**
 Synthetic data can statistically reproduce the data underlying the model,
@@ -675,6 +675,30 @@ Model predictions can be used to infer an individual's outcome, but without
 the sensitive information the adversary cannot verify the inference.
 
 **Watermark Attack — to be determined.**
+
+Accepted low-severity findings (external review)
+------------------------------------------------
+
+The following were accepted (not fixed) in the external security review;
+they are recorded here as known, accepted risks:
+
+- **Exact event times are visible** (low): ``compute_summed_z`` returns
+  per-time event counts with a minimum of only ``COXPH_MIN_TIME_EVENT_COUNT``
+  (2 at ``standard``) and ``COXPH_TIME_BIN_WIDTH`` is off by default, so
+  exact event times of small groups can be seen. For STRONG AYA data a node
+  administrator should enable binning or raise the minimum count.
+- **The container runs as root** (low): the Dockerfile sets no ``USER``.
+  Accepted because the algorithm server manages the container lifecycle;
+  a non-root user is a hardening candidate.
+- **The RDF cache is plaintext CSV in the run's temporary volume** (low):
+  documented behaviour of ``collect_or_load_rdf``; the volume is the run's
+  own, readable only by the node's container.
+- **The image build is not fully verifiable** (medium, accepted): the two
+  STRONG AYA libraries install from mutable git tags (the SHAs are pinned
+  in ``requirements-lock.txt`` but nothing installs with
+  ``--require-hashes``), and there is no image signing, provenance or SBOM.
+  All workflow actions are pinned by commit SHA (including
+  ``release.yaml``); hash-pinned installs and an SBOM are future hardening.
 
 Choosing thresholds per analysis type
 -------------------------------------
