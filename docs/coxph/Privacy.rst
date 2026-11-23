@@ -535,6 +535,40 @@ caps, ``COXPH_CURVE_TIME_SIG_FIGS`` and ``COXPH_MAX_HELD_EVENT_FRACTION``
 are central-side; see Resource caps, Curve time-key coarsening and
 Held-event fraction above.
 
+Trusted-aggregator deployments and the ``minimal`` level (STRONG AYA)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In the STRONG AYA deployment model the ``central`` aggregator runs on an
+independent, data-less aggregator organisation whose private key exists only
+on its node (the organisation has no members), every data node lists only
+that aggregator in ``allowed_organizations``, and the collaboration is
+encrypted end to end. Sub-task results are then encrypted for the aggregator
+organisation, so a researcher who is not a member of it can read only the
+final result — never the per-time partials — and cannot call a partial
+directly on a data node. The readers of the sensitive partial aggregates are
+exactly the trusted aggregator, and in that deployment
+``COXPH_PRIVACY_LEVEL=minimal`` is an acceptable choice even for sensitive
+data. The choice holds only while all three preconditions hold; record them
+in the collaboration's policy.
+
+Still in effect at ``minimal`` (level-independent guards):
+``SAMPLE_SIZE_THRESHOLD``, the jump guard ``k`` on total risk-set changes
+and tail censoring, the per-category and per-scored-level checks (including
+every scored level at every privacy level), the STRONG AYA
+``apply_sample_size_threshold``, the central resource caps and
+``safe_log``. The plain-covariate level limit is the only discrete-level
+guard that ``minimal`` switches off.
+
+Accepted residuals at ``minimal``: no protection against a compromise of the
+aggregator node or its key — a plain 0/1 covariate is then unguarded
+(single-leaver recovery) and there is no reconstruction row bound, risk-set
+floor or aggregate rounding beyond the float32 wire quantisation
+(``standard``/``strict`` are the levels that bound what even the aggregator
+can reconstruct); and event times still reach the researcher through the
+final result's curve keys (``COXPH_CURVE_TIME_SIG_FIGS``, default 6) — for
+AYA data set ``COXPH_TIME_BIN_WIDTH`` and/or a lower curve-time precision
+even at ``minimal``. Keep ``share_algorithm_logs`` off.
+
 ``COXPH_MIN_RISK_SET_CHANGE`` must be at least 1, and
 ``SAMPLE_SIZE_THRESHOLD + 1`` must be greater than or equal to it;
 otherwise the node raises ``UserInputError`` at start-up. This prevents
