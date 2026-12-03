@@ -717,12 +717,12 @@ def discrete_level_groups(
                 continue
             groups.append((entry.name, label, df[f"{entry.name}[{label}]"].to_numpy(dtype=float) == 1.0))
         groups.append((entry.name, entry.reference, (df[term_columns].to_numpy(dtype=float) == 0.0).all(axis=1)))
-    for entry in covariates.scored:
-        if entry.name not in df.columns:
+    for scored_entry in covariates.scored:
+        if scored_entry.name not in df.columns:
             continue
-        values = df[entry.name].to_numpy(dtype=float)
-        for score in sorted({float(s) for s in entry.scores.values()}):
-            groups.append((entry.name, f"score {score:g}", values == score))
+        values = df[scored_entry.name].to_numpy(dtype=float)
+        for score in sorted({float(s) for s in scored_entry.scores.values()}):
+            groups.append((scored_entry.name, f"score {score:g}", values == score))
     limit = settings.plain_covariate_level_limit
     if limit is not None:
         for name in covariates.plain:
