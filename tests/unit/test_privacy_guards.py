@@ -36,6 +36,8 @@ ResourceCaps = privacy_guards.ResourceCaps
 bin_times = privacy_guards.bin_times
 check_category_sizes = privacy_guards.check_category_sizes
 check_request_against_schema = privacy_guards.check_request_against_schema
+check_survival_columns_present = privacy_guards.check_survival_columns_present
+discrete_level_groups = privacy_guards.discrete_level_groups
 check_sample_size = privacy_guards.check_sample_size
 drop_incomplete_rows = privacy_guards.drop_incomplete_rows
 encode_covariates = privacy_guards.encode_covariates
@@ -52,6 +54,7 @@ prepare_node_data = privacy_guards.prepare_node_data
 prepare_time_column = privacy_guards.prepare_time_column
 quantise_wire_aggregates = privacy_guards.quantise_wire_aggregates
 recode_outcome = privacy_guards.recode_outcome
+restricted_group_masks = privacy_guards.restricted_group_masks
 coerce_time_column = privacy_guards.coerce_time_column
 coerce_covariates = privacy_guards.coerce_covariates
 normalise_stratification = privacy_guards.normalise_stratification
@@ -166,6 +169,7 @@ class TestLoadPrivacySettings:
             "COXPH_RECONSTRUCTION_ROW_FACTOR",
             "COXPH_MIN_TIME_EVENT_COUNT",
             "COXPH_AGGREGATE_SIG_FIGS",
+            "COXPH_PLAIN_COVARIATE_LEVEL_LIMIT",
         ]:
             monkeypatch.delenv(var, raising=False)
 
@@ -181,6 +185,7 @@ class TestLoadPrivacySettings:
         assert s.min_time_event_count == 2
         assert s.aggregate_sig_figs == 6
         assert s.min_risk_set_size == 50
+        assert s.plain_covariate_level_limit == 10
 
     def test_custom_values(self, monkeypatch):
         """Custom values from env vars."""
@@ -201,6 +206,7 @@ class TestLoadPrivacySettings:
         assert s.min_time_event_count == 5
         assert s.aggregate_sig_figs == 4
         assert s.min_risk_set_size == 100
+        assert s.plain_covariate_level_limit == 25
 
     def test_level_minimal(self, clean_env, monkeypatch):
         """The minimal level turns the optional hardening off."""
@@ -211,6 +217,7 @@ class TestLoadPrivacySettings:
         assert s.min_time_event_count == 1
         assert s.aggregate_sig_figs is None
         assert s.min_risk_set_size is None
+        assert s.plain_covariate_level_limit is None
 
     def test_level_case_insensitive(self, clean_env, monkeypatch):
         """The level is matched case-insensitively (and trimmed)."""
@@ -248,6 +255,22 @@ class TestLoadPrivacySettings:
         monkeypatch.setenv("COXPH_MIN_RISK_SET_SIZE", "")
         s = load_privacy_settings()
         assert s.min_risk_set_size is None
+
+    def test_level_limit_override_and_disable(self, clean_env, monkeypatch):
+        """An explicit COXPH_PLAIN_COVARIATE_LEVEL_LIMIT beats the preset; empty disables it."""
+        monkeypatch.setenv("COXPH_PLAIN_COVARIATE_LEVEL_LIMIT", "7")
+        assert load_privacy_settings().plain_covariate_level_limit == 7
+        monkeypatch.setenv("COXPH_PLAIN_COVARIATE_LEVEL_LIMIT", "")
+        assert load_privacy_settings().plain_covariate_level_limit is None
+
+    def test_level_limit_invalid(self, clean_env, monkeypatch):
+        """A limit below 2 is refused by the model; a non-integer names the variable."""
+        monkeypatch.setenv("COXPH_PLAIN_COVARIATE_LEVEL_LIMIT", "1")
+        with pytest.raises(UserInputError, match="Invalid privacy settings"):
+            load_privacy_settings()
+        monkeypatch.setenv("COXPH_PLAIN_COVARIATE_LEVEL_LIMIT", "wide")
+        with pytest.raises(UserInputError, match="COXPH_PLAIN_COVARIATE_LEVEL_LIMIT"):
+            load_privacy_settings()
 
     def test_invalid_knob_values(self, clean_env, monkeypatch):
         """Invalid override values raise UserInputError naming the variable."""
@@ -721,11 +744,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]:
             original = getattr(privacy_guards, name)
 
@@ -741,6 +765,11 @@ class TestPrepareNodeData:
 
     def test_guard_order_with_expl_vars(self, client, node_df, default_env, monkeypatch):
         """All guards run, in the documented order."""
+        # The minimal level keeps the admission bound at k rows and switches
+        # the plain-covariate level limit off: this test asserts the guard
+        # ORDER, and the 100-row treatment levels of node_df cannot reach
+        # the standard level's bound of 150.
+        monkeypatch.setenv("COXPH_PRIVACY_LEVEL", "minimal")
         calls = self._record_guard_calls(monkeypatch)
         covariates = resolve_expl_vars(["age", "treatment"])
         df, settings, threshold_met = prepare_node_data(client, node_df, "time", "event", covariates, need_outcome=True)
@@ -753,11 +782,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(df) == 200
@@ -780,11 +810,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert "sex[F]" in df.columns
@@ -799,16 +830,19 @@ class TestPrepareNodeData:
             "mask_unnecessary_variables",
             "coerce_time_column",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
 
     def test_guard_order_with_stratification(self, client, node_df, default_env, monkeypatch):
         """Stratification runs after masking and before encoding, validation and every threshold."""
+        # Minimal level: see test_guard_order_with_expl_vars.
+        monkeypatch.setenv("COXPH_PRIVACY_LEVEL", "minimal")
         calls = self._record_guard_calls(monkeypatch)
         df, settings, threshold_met = prepare_node_data(
             client,
@@ -831,17 +865,20 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(df) == 200
 
     def test_guard_order_with_outcome_codes(self, client, node_df, default_env, monkeypatch):
         """The outcome is recoded after masking, before stratification and every threshold."""
+        # Minimal level: see test_guard_order_with_expl_vars.
+        monkeypatch.setenv("COXPH_PRIVACY_LEVEL", "minimal")
         calls = self._record_guard_calls(monkeypatch)
         node_df["event"] = node_df["event"].map({1: f"{NCIT}C99799", 0: f"{NCIT}C37987"})
         df, settings, threshold_met = prepare_node_data(
@@ -867,11 +904,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(df) == 200
@@ -939,11 +977,12 @@ class TestPrepareNodeData:
             "encode_covariates",
             "validate_expl_vars",
             "drop_incomplete_rows",
-            "validate_survival_columns",
+            "check_survival_columns_present",
             "select_rows",
             "check_sample_size",
             "check_category_sizes",
             "apply_sample_size_threshold",
+            "validate_survival_columns",
         ]
         assert threshold_met is True
         assert len(out) == 200
@@ -1222,12 +1261,51 @@ class TestOutcomeCodes:
         assert out["event"].sum() == 100
         assert set(out["event"].unique()) == {0.0, 1.0}
 
-    def test_without_mapping_iri_outcome_is_rejected(self, client, minimal_env):
+    def test_without_mapping_iri_outcome_is_refused_by_threshold_not_error(self, client, minimal_env):
+        # A text outcome column without outcome codes holds no 0/1 values, so
+        # no events count and the sample-size threshold refuses the node.
+        # The value rules run only after the thresholds: no UserInputError may
+        # fire here, because the error type would reveal the values a
+        # (possibly below-threshold) subpopulation holds.
         outcomes = [f"{NCIT}C99799"] * 100 + [f"{NCIT}C37987"] * 100
-        with pytest.raises(UserInputError, match="must be numeric or boolean"):
+        _, _, threshold_met = prepare_node_data(
+            client, self._df(outcomes), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_non_binary_outcome_above_threshold_raises_after_thresholds(self, client, minimal_env):
+        # Above the threshold the value rules do fire — but only once the
+        # thresholds passed, so the error never describes a below-threshold
+        # subpopulation.
+        outcomes = [1] * 100 + [0] * 90 + [2] * 10
+        with pytest.raises(UserInputError, match="must only contain 0 and 1"):
             prepare_node_data(
                 client, self._df(outcomes), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
             )
+
+    def test_non_binary_outcome_below_threshold_is_refused_by_threshold(self, client, minimal_env):
+        # Stratify down to a few rows holding a non-0/1 outcome: the refusal
+        # must be the threshold, never a value-dependent UserInputError.
+        outcomes = [2] * 5
+        _, _, threshold_met = prepare_node_data(
+            client, self._df(outcomes), "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_negative_time_below_threshold_is_refused_by_threshold(self, client, minimal_env):
+        # Same for negative times in a below-threshold subpopulation.
+        df = self._df([1] * 5)
+        df["time"] = [-1.0] * 5
+        _, _, threshold_met = prepare_node_data(
+            client, df, "time", "event", resolve_expl_vars(["age"]), need_outcome=True
+        )
+        assert threshold_met is False
+
+    def test_negative_time_above_threshold_raises_after_thresholds(self, client, minimal_env):
+        df = self._df([1] * 100 + [0] * 100)
+        df.loc[df.index[:5], "time"] = -1.0
+        with pytest.raises(UserInputError, match="negative"):
+            prepare_node_data(client, df, "time", "event", resolve_expl_vars(["age"]), need_outcome=True)
 
     def test_missing_rows_count_against_threshold(self, client, minimal_env):
         """Rows with a missing code do not count: k-1/k refuse, k+1 passes."""
@@ -3246,6 +3324,183 @@ class TestCheckCategorySizes:
         assert "sex" in message
         assert "'M'" in message
         assert "149" not in message  # never the count
+
+
+@pytest.mark.unit
+class TestDiscreteLevelGroups:
+    """A 0/1 or other low-cardinality covariate must not isolate one leaver.
+
+    Regression tests for the single-leaver recovery: a plain 0/1 column or
+    a scores spec used to bypass the category guards, because only the
+    categories entries got restricted groups and size checks. Every
+    distinct score of a scored entry and every distinct value of a plain
+    covariate within ``plain_covariate_level_limit`` is now a guarded
+    level, too.
+    """
+
+    @pytest.fixture
+    def settings(self):
+        return PrivacySettings(
+            sample_size_threshold=10,
+            time_bin_width=None,
+            min_risk_set_change=5,
+            reconstruction_row_factor=1,
+            plain_covariate_level_limit=10,
+        )
+
+    @pytest.fixture
+    def covariates(self):
+        return resolve_expl_vars(
+            [
+                "comorbidity",
+                {"stage": {"scores": {"low": 0, "high": 2}}},
+                {"sex": {"reference": "M", "categories": {"M": ["M"], "F": ["F"]}}},
+            ]
+        )
+
+    def _frame(self, n=30):
+        df = pd.DataFrame(
+            {
+                "time": [float(i + 1) for i in range(n)],
+                "event": [1] * (n // 2) + [0] * (n // 2),
+                "comorbidity": [0, 1] * (n // 2),
+                "stage": ["low", "high"] * (n // 2),
+                "sex": ["M", "F"] * (n // 2),
+                "age": [40.0 + i for i in range(n)],
+            }
+        )
+        return df
+
+    def test_all_discrete_levels_become_groups(self, settings, covariates):
+        df = encode_covariates(self._frame(), covariates)
+        groups = discrete_level_groups(df, covariates, settings)
+        labels = [(name, label) for name, label, _ in groups]
+        # categorical: non-reference label + reference; scored: both scores;
+        # plain 0/1 covariate: both values (label None — a data value is
+        # never echoed); the continuous age (30 distinct values > limit 10)
+        # is not grouped.
+        assert ("sex", "F") in labels
+        assert ("sex", "M") in labels
+        assert ("stage", "score 0") in labels
+        assert ("stage", "score 2") in labels
+        assert labels.count(("comorbidity", None)) == 2
+        assert all(name != "age" for name, _, _ in groups)
+        # every mask is a boolean array over the rows
+        for _, _, mask in groups:
+            assert mask.dtype == bool
+            assert len(mask) == len(df)
+
+    def test_plain_covariate_above_limit_is_not_grouped(self, settings, covariates):
+        df = encode_covariates(self._frame(n=30), covariates)
+        df["age"] = [float(i) for i in range(30)]  # 30 distinct values > 10
+        covariates_with_age = resolve_expl_vars(["comorbidity", "age"])
+        groups = discrete_level_groups(encode_covariates(df, covariates_with_age), covariates_with_age, settings)
+        assert all(name != "age" for name, _, _ in groups)
+        assert labels_count(groups, "comorbidity") == 2
+
+    def test_limit_disabled_groups_no_plain_levels(self, covariates):
+        off = PrivacySettings(
+            sample_size_threshold=10,
+            time_bin_width=None,
+            min_risk_set_change=5,
+            reconstruction_row_factor=1,
+            plain_covariate_level_limit=None,
+        )
+        df = encode_covariates(self._frame(), covariates)
+        groups = discrete_level_groups(df, covariates, off)
+        # scored levels are always guarded; plain covariates are not
+        assert all(name != "comorbidity" for name, _, _ in groups)
+        assert ("stage", "score 0") in [(n, l) for n, l, _ in groups]
+
+    def test_scored_level_too_small_fails(self, settings):
+        # stage "high" (score 2) has only 8 rows: below threshold 10; the
+        # "low" level passes so the high level is the refused one.
+        covariates = resolve_expl_vars([{"stage": {"scores": {"low": 0, "high": 2}}}])
+        n = 30
+        df = pd.DataFrame(
+            {
+                "time": [float(i + 1) for i in range(n)],
+                "event": [1] * n,
+                "stage": ["high"] * 8 + ["low"] * 22,
+            }
+        )
+        df = encode_covariates(df, covariates)
+        with pytest.raises(PrivacyThresholdViolation, match="score 2"):
+            check_category_sizes(df, "event", covariates, settings)
+
+    def test_plain_binary_level_too_small_fails_without_echoing_value(self, settings):
+        # comorbidity=1 has only 8 rows: below threshold 10. The message
+        # names the variable, never the data value.
+        covariates = resolve_expl_vars(["comorbidity"])
+        n = 30
+        df = pd.DataFrame(
+            {
+                "time": [float(i + 1) for i in range(n)],
+                "event": [1] * n,
+                "comorbidity": [1] * 8 + [0] * 22,
+            }
+        )
+        with pytest.raises(PrivacyThresholdViolation) as exc_info:
+            check_category_sizes(df, "event", covariates, settings)
+        message = str(exc_info.value)
+        assert "A distinct value of explanatory variable 'comorbidity'" in message
+        assert "'1'" not in message  # the data value is never echoed
+
+    def test_plain_binary_level_large_enough_passes(self, settings):
+        # Both levels have more rows and more events than the threshold.
+        covariates = resolve_expl_vars(["comorbidity"])
+        n = 30
+        df = pd.DataFrame(
+            {
+                "time": [float(i + 1) for i in range(n)],
+                "event": ([1] * 11 + [0] * 4) * 2,
+                "comorbidity": [1] * 15 + [0] * 15,
+            }
+        )
+        check_category_sizes(df, "event", covariates, settings)
+
+    def test_single_level1_leaver_window_is_held(self, settings, covariates):
+        """The finding-1 PoC as a regression test.
+
+        Five rows leave in one window (the jump guard releases it: removed
+        = 5 = k), but exactly one of them has comorbidity 1. Without the
+        level group the released S2 cross-term difference is that one
+        leaver's age; with the group the window is held.
+        """
+        times = pd.Series([2.0] * 5 + [3.0] * 5)
+        grid = [1.0, 2.0, 3.0]
+        x1 = np.array([1.0] + [0.0] * 9)  # only the first leaver has comorbidity 1
+        age = np.array([33.0] + [50.0 + i for i in range(9)])
+        X = np.column_stack([x1, age])
+        beta = np.zeros(2)
+        k = 5
+
+        groups = [x1 == 1.0]
+        agg1_g, agg2_g, agg3_g = guarded_risk_set_aggregates(times, grid, k, X, beta, None, restricted_groups=groups)
+        agg1_n, agg2_n, agg3_n = guarded_risk_set_aggregates(times, grid, k, X, beta, None)
+
+        # Without the level group the last point is released and the S2
+        # cross-term difference is exactly minus the single leaver's age
+        # (risk-set sums shrink by the leavers' contributions).
+        assert agg1_n[2] < agg1_n[1]
+        assert agg3_n[2, 0, 1] - agg3_n[1, 0, 1] == pytest.approx(-33.0)
+        # With the level group the window is held: the released aggregates
+        # at the last point equal the previous released point.
+        assert agg1_g[2] == agg1_g[1]
+        assert agg2_g[2, 0] == agg2_g[1, 0]
+        assert agg3_g[2, 0, 1] == agg3_g[1, 0, 1]
+
+    def test_restricted_group_masks_matches_groups(self, settings, covariates):
+        df = encode_covariates(self._frame(), covariates)
+        masks = restricted_group_masks(df, covariates, settings)
+        groups = discrete_level_groups(df, covariates, settings)
+        assert len(masks) == len(groups)
+        for mask, (_, _, group_mask) in zip(masks, groups):
+            np.testing.assert_array_equal(mask, group_mask)
+
+
+def labels_count(groups, name):
+    return sum(1 for n, _, _ in groups if n == name)
 
 
 @pytest.mark.unit

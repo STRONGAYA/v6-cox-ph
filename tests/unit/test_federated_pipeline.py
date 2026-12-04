@@ -737,6 +737,7 @@ class TestWireContractPinning:
                 "min_time_event_count",
                 "aggregate_sig_figs",
                 "min_risk_set_size",
+                "plain_covariate_level_limit",
             }
 
     def test_perform_iteration_result_keys(self, guards_off):
@@ -1590,6 +1591,7 @@ class TestPrivacyGuardsSummary:
             "time_binning",
             "max_min_time_event_count",
             "max_min_risk_set_size",
+            "max_plain_covariate_level_limit",
             "max_held_event_fraction",
         }
         assert summary["active"] is True
@@ -1619,6 +1621,7 @@ class TestPrivacyGuardsSummary:
             "time_binning",
             "max_min_time_event_count",
             "max_min_risk_set_size",
+            "max_plain_covariate_level_limit",
             "max_held_event_fraction",
         }
         assert summary["active"] is False
@@ -1649,6 +1652,7 @@ class TestPrivacyGuardsSummary:
             "time_binning",
             "max_min_time_event_count",
             "max_min_risk_set_size",
+            "max_plain_covariate_level_limit",
             "max_held_event_fraction",
         }
         assert summary["active"] is True

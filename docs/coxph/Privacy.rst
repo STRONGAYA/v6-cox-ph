@@ -240,8 +240,14 @@ raises ``PrivacyThresholdViolation`` and the run fails closed. An empty
 category fails as well: a zero is a disclosure too. The check is needed
 with many-level variables, where a rare level would otherwise slip
 through the node-wide threshold; researchers group rare codes into a
-shared category. Scored (ordinal) variables are numeric covariates and
-get no category check.
+shared category. The same per-level check applies to every distinct score
+of a scored (ordinal) entry — a scores spec is an explicit discretisation
+— and, when ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` is set, to every
+distinct value of a plain covariate within that many levels (see
+Discrete-level groups above): a plain 0/1 column is a category in
+everything but its spec. The error names the variable and the request-
+level label or score, never a data value of a plain covariate and never a
+count.
 
 A code the spec does not list is treated as missing: the row is dropped
 with the other incomplete rows. When every threshold still passes, the
@@ -293,6 +299,39 @@ In ``perform_iteration``, walking the requested time grid, if moving from
 individuals from the node's risk set, the node keeps using ``R(t_i)``
 ("hold"). Consecutive shared aggregates therefore differ by 0 or by at
 least ``k`` individuals.
+
+Discrete-level groups
+~~~~~~~~~~~~~~~~~~~~~
+
+The jump guard alone does not stop single-leaver recovery when a covariate
+takes few distinct values. A 0/1 column is the worst case: differencing
+the released ``S1`` between two grid points gives the number of leavers in
+the window with the value 1, and if that number is 1, the ``S2``
+cross-term difference with any other covariate is exactly that one
+leaver's value of the other covariate — individual-level information from
+a window that still covers ``k`` or more rows. The same applies to every
+distinct score of a ``scores`` spec (``{"rare_code": 1, "other": 0}``
+turns any categorical into an unguarded indicator) and to every distinct
+value of a plain covariate below a configured number of levels.
+
+The guard therefore extends the same hold to every *discrete level* of
+the model's covariates (``discrete_level_groups``): every category of a
+categorical covariate (reference included), every distinct score of a
+scored entry, and — when ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` is set —
+every distinct value of a plain covariate with at most that many distinct
+values. While any level (or its complement) has fewer than ``k`` members
+leaving since the held point — or fewer than the floor at risk — the grid
+point is held, exactly as for the whole node. The level sizes are also
+checked by ``check_category_sizes`` (below), so a level too small to
+release is refused outright. At ``minimal`` the plain-covariate limit is
+off (scored levels are always guarded); at ``standard`` it is 10, at
+``strict`` 25.
+
+**Residual risk:** the overlap of two discrete levels (the ``S2[a, b]``
+cross-term at ``beta = 0``) can still show a count of 1 inside a released
+window — a smaller attribute disclosure of the joint membership of two
+levels. Guarding every pair of levels would hold most of the grid; the
+residual is accepted and recorded here.
 
 Risk-set size floor
 ~~~~~~~~~~~~~~~~~~~
@@ -458,6 +497,7 @@ Variable                            Type        Default
 ``COXPH_MIN_TIME_EVENT_COUNT``      int         (preset)
 ``COXPH_AGGREGATE_SIG_FIGS``        int         (preset)
 ``COXPH_MIN_RISK_SET_SIZE``         int         (preset)
+``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` int       (preset)
 ``COXPH_MAX_COVARIATES``            int         20
 ``COXPH_MAX_GRID_POINTS``           int         1000
 ``COXPH_CURVE_TIME_SIG_FIGS``       int         6
@@ -466,29 +506,68 @@ Variable                            Type        Default
 
 ``COXPH_PRIVACY_LEVEL`` is the primary variable: the one variable a node
 administrator sets to choose the hardening level. The level presets the
-four hardening settings:
+five hardening settings:
 
-============ ========== ================ ========= ==================
-Level        Row factor Min. time events Sig. figs Min. risk-set size
-============ ========== ================ ========= ==================
-``minimal``  off        off              off       off
-``standard`` 10         2                6         50
-``strict``   20         5                4         100
-============ ========== ================ ========= ==================
+============ ========== ================ ========= ================== =================
+Level        Row factor Min. time events Sig. figs Min. risk-set size Plain level limit
+============ ========== ================ ========= ================== =================
+``minimal``  off        off              off       off                off
+``standard`` 10         2                6         50                 10
+``strict``   20         5                4         100                25
+============ ========== ================ ========= ================== =================
 
 ``minimal`` applies only the mandatory guards (sample-size threshold,
-``k``, tail censoring, jump guard); it is meant for validation studies, not
-for sensitive data. Four advanced overrides each beat the level preset
-when set: ``COXPH_RECONSTRUCTION_ROW_FACTOR`` (int, at least 1),
+``k``, tail censoring, jump guard, the category and scored-level checks);
+it is meant for validation studies, not for sensitive data. Five advanced
+overrides each beat the level preset when set:
+``COXPH_RECONSTRUCTION_ROW_FACTOR`` (int, at least 1),
 ``COXPH_MIN_TIME_EVENT_COUNT`` (int, at least 1),
 ``COXPH_AGGREGATE_SIG_FIGS`` (int, at least 1; an empty string disables
-rounding) and ``COXPH_MIN_RISK_SET_SIZE`` (int, at least 1; an empty string
-disables the floor). Precedence is: an explicitly set variable beats the
-level preset, which beats the built-in default. A node administrator
+rounding), ``COXPH_MIN_RISK_SET_SIZE`` (int, at least 1; an empty string
+disables the floor) and ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` (int, at
+least 2; an empty string disables it — a plain covariate is then treated
+as continuous and its levels are not guarded, which re-opens the
+single-leaver recovery of Discrete-level groups). Precedence is: an
+explicitly set variable beats the level preset, which beats the built-in
+default. A node administrator
 normally sets nothing — the default ``standard`` level applies. The two
 caps, ``COXPH_CURVE_TIME_SIG_FIGS`` and ``COXPH_MAX_HELD_EVENT_FRACTION``
 are central-side; see Resource caps, Curve time-key coarsening and
 Held-event fraction above.
+
+Trusted-aggregator deployments and the ``minimal`` level (STRONG AYA)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+In the STRONG AYA deployment model the ``central`` aggregator runs on an
+independent, data-less aggregator organisation whose private key exists only
+on its node (the organisation has no members), every data node lists only
+that aggregator in ``allowed_organizations``, and the collaboration is
+encrypted end to end. Sub-task results are then encrypted for the aggregator
+organisation, so a researcher who is not a member of it can read only the
+final result — never the per-time partials — and cannot call a partial
+directly on a data node. The readers of the sensitive partial aggregates are
+exactly the trusted aggregator, and in that deployment
+``COXPH_PRIVACY_LEVEL=minimal`` is an acceptable choice even for sensitive
+data. The choice holds only while all three preconditions hold; record them
+in the collaboration's policy.
+
+Still in effect at ``minimal`` (level-independent guards):
+``SAMPLE_SIZE_THRESHOLD``, the jump guard ``k`` on total risk-set changes
+and tail censoring, the per-category and per-scored-level checks (including
+every scored level at every privacy level), the STRONG AYA
+``apply_sample_size_threshold``, the central resource caps and
+``safe_log``. The plain-covariate level limit is the only discrete-level
+guard that ``minimal`` switches off.
+
+Accepted residuals at ``minimal``: no protection against a compromise of the
+aggregator node or its key — a plain 0/1 covariate is then unguarded
+(single-leaver recovery) and there is no reconstruction row bound, risk-set
+floor or aggregate rounding beyond the float32 wire quantisation
+(``standard``/``strict`` are the levels that bound what even the aggregator
+can reconstruct); and event times still reach the researcher through the
+final result's curve keys (``COXPH_CURVE_TIME_SIG_FIGS``, default 6) — for
+AYA data set ``COXPH_TIME_BIN_WIDTH`` and/or a lower curve-time precision
+even at ``minimal``. Keep ``share_algorithm_logs`` off.
 
 ``COXPH_MIN_RISK_SET_CHANGE`` must be at least 1, and
 ``SAMPLE_SIZE_THRESHOLD + 1`` must be greater than or equal to it;
@@ -600,18 +679,25 @@ planned for a future release.
 
 **Differencing — mitigated.**
 The risk-set jump guard prevents an aggregator from differencing consecutive
-shared aggregates to isolate fewer than ``k`` records. **Residual risk:**
-a data-station manager who changes the dataset between tasks could still
-differencing across runs; data-station managers should not be allowed to
-run tasks directly.
+shared aggregates to isolate fewer than ``k`` records, and the discrete-level
+groups (above) extend the same hold to every category, scored level and
+low-cardinality plain-covariate value, so a 0/1 column can no longer isolate
+a single leaver through the ``S1``/``S2`` differences. **Residual risks:**
+the ``S2[a, b]`` cross-term of two discrete levels can still show a count of
+1 inside a released window (a smaller joint-membership disclosure, recorded
+under Discrete-level groups); and a data-station manager who changes the
+dataset between tasks could still difference across runs — data-station
+managers should not be allowed to run tasks directly.
 
 **Deep Leakage from Gradients (DLG) — mitigated.**
 The shared ``S0/S1/S2`` aggregates are sums over risk sets of at least
 ``k`` individuals, not per-record gradients. DLG-style reconstruction from
-these aggregates would recover groups rather than individuals. The central
-aggregator should nonetheless be treated as a trusted party until
-differential privacy or secure aggregation is in place (see the residual
-risk under Reconstruction above).
+these aggregates recovers groups rather than individuals — with the
+discrete-level holds above, no discrete level of a covariate can be
+separated out below ``k`` either. The central aggregator should nonetheless
+be treated as a trusted party until differential privacy or secure
+aggregation is in place (see the residual risk under Reconstruction
+above).
 
 **Generative Adversarial Networks (GAN) — low risk.**
 Synthetic data can statistically reproduce the data underlying the model,
@@ -623,6 +709,30 @@ Model predictions can be used to infer an individual's outcome, but without
 the sensitive information the adversary cannot verify the inference.
 
 **Watermark Attack — to be determined.**
+
+Accepted low-severity findings (external review)
+------------------------------------------------
+
+The following were accepted (not fixed) in the external security review;
+they are recorded here as known, accepted risks:
+
+- **Exact event times are visible** (low): ``compute_summed_z`` returns
+  per-time event counts with a minimum of only ``COXPH_MIN_TIME_EVENT_COUNT``
+  (2 at ``standard``) and ``COXPH_TIME_BIN_WIDTH`` is off by default, so
+  exact event times of small groups can be seen. For STRONG AYA data a node
+  administrator should enable binning or raise the minimum count.
+- **The container runs as root** (low): the Dockerfile sets no ``USER``.
+  Accepted because the algorithm server manages the container lifecycle;
+  a non-root user is a hardening candidate.
+- **The RDF cache is plaintext CSV in the run's temporary volume** (low):
+  documented behaviour of ``collect_or_load_rdf``; the volume is the run's
+  own, readable only by the node's container.
+- **The image build is not fully verifiable** (medium, accepted): the two
+  STRONG AYA libraries install from mutable git tags (the SHAs are pinned
+  in ``requirements-lock.txt`` but nothing installs with
+  ``--require-hashes``), and there is no image signing, provenance or SBOM.
+  All workflow actions are pinned by commit SHA (including
+  ``release.yaml``); hash-pinned installs and an SBOM are future hardening.
 
 Choosing thresholds per analysis type
 -------------------------------------

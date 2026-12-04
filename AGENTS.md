@@ -68,8 +68,10 @@ sheet; it applies to every federated algorithm on vantage6 4.x.
   (build + import smoke test); ``permissions: contents: read``; Dependabot.
 - ``security-scan.yml``: weekly cron + dispatch; pip-audit on the lock
   file, Bandit, Trivy/Grype on the **released image**; fails on
-  HIGH/CRITICAL with a fix; opens a ``security-scan`` issue; suppressions
-  committed with justification and expiry.
+  HIGH/CRITICAL with a fix; files a **private draft security advisory**
+  (GHSA), never a public issue, with a short-lived token from the
+  organisation's GitHub App (the ``GITHUB_TOKEN`` cannot create
+  advisories); suppressions committed with justification and expiry.
 - Dockerfile: Alpine two-stage, ``PYTHON_VERSION`` build arg (3.12),
   digest-pinned base, ``requirements-lock.txt`` as constraints, no ``USER``.
 - Semver; a breaking wire-contract change (one that breaks an existing
@@ -402,12 +404,15 @@ deliberately runs glibc and unlocked to test the declared range.
   in order: ``ensure_spawned_by_central`` → ``load_privacy_settings`` →
   ``encode_covariates`` (when covariates are given) →
   ``validate_expl_vars`` (when covariates are given) →
-  ``drop_incomplete_rows`` → ``validate_survival_columns`` →
+  ``drop_incomplete_rows`` → ``check_survival_columns_present`` (column
+  existence only — a request-level check) →
   ``select_rows`` (the marked hook for project row selection) →
   ``check_sample_size`` → ``check_category_sizes`` (only when the threshold
-  was met) → the unlisted-code ``UserInputError`` (only when every threshold
-  passed). Do not reorder or skip any of them; the unit tests assert the
-  order. ``validate_iteration_input`` (``perform_iteration`` only) and
+  was met) → ``validate_survival_columns`` (the value rules, only when every
+  threshold passed — raised earlier they would be a per-value oracle about a
+  below-threshold subpopulation) → the unlisted-code ``UserInputError`` (only
+  when every threshold passed). Do not reorder or skip any of them; the unit
+  tests assert the order. ``validate_iteration_input`` (``perform_iteration`` only) and
   ``prepare_time_column`` run afterwards.
   ``perform_iteration`` builds its aggregates with the vectorised
   ``guarded_risk_set_aggregates`` (``searchsorted``/``bincount``/reverse
@@ -429,8 +434,12 @@ deliberately runs glibc and unlocked to test the declared range.
   ``standard`` / ``strict``) and can be overridden individually — an
   explicitly set variable beats the preset:
   ``COXPH_RECONSTRUCTION_ROW_FACTOR``, ``COXPH_MIN_TIME_EVENT_COUNT``,
-  ``COXPH_AGGREGATE_SIG_FIGS`` and ``COXPH_MIN_RISK_SET_SIZE`` (the last two
-  accept an empty string to switch the knob off). Central additionally reads
+  ``COXPH_AGGREGATE_SIG_FIGS``, ``COXPH_MIN_RISK_SET_SIZE`` and
+  ``COXPH_PLAIN_COVARIATE_LEVEL_LIMIT`` (the last three accept an empty
+  string to switch the knob off; the level limit guards every distinct value
+  of a low-cardinality plain covariate and every scored level as a discrete
+  level in the risk-set guard and the category-size check, so a 0/1 column
+  cannot isolate a single leaver). Central additionally reads
   ``COXPH_MAX_COVARIATES`` (default 20), ``COXPH_MAX_GRID_POINTS`` (default
   1000), ``COXPH_CURVE_TIME_SIG_FIGS`` (default 6; an empty string
   reports the exact curve times) and ``COXPH_MAX_HELD_EVENT_FRACTION``
@@ -496,9 +505,18 @@ deliberately runs glibc and unlocked to test the declared range.
     with a justification and an expiry date — currently the exact pins
     ``click``, ``cryptography`` and ``pyjwt`` imposed by
     ``vantage6-common``), Bandit and Trivy (HIGH/CRITICAL,
-    ``ignore-unfixed``) on the latest released image; failures open a
-    ``security-scan`` issue. Suppressions are never replaced by lowering a
-    severity threshold.
+    ``ignore-unfixed``) on the latest released image; failures file a
+    **private draft security advisory** (GHSA), never a public issue — the
+    advisory is published only once the finding is fixed and released. The
+    built-in ``GITHUB_TOKEN`` cannot create advisories, so the report job
+    runs with ``permissions: {}`` and mints a short-lived token, scoped to
+    the repository, from the organisation's GitHub App (*Repository
+    security advisories: read and write*) with
+    ``actions/create-github-app-token``. The App's client ID is the
+    ``SECURITY_ADVISORY_APP_CLIENT_ID`` variable and its private key the
+    ``SECURITY_ADVISORY_APP_PRIVATE_KEY`` secret; without them the job fails
+    with an error naming both. Suppressions are never replaced by lowering
+    a severity threshold.
   - ``publish-wiki.yml`` (on pushes to ``standard-coxph`` or ``main``, on
     tags and on manual dispatch) converts ``docs/`` with pandoc and mirrors
     it to the wiki. It publishes only the tip of the default branch, which

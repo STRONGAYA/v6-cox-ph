@@ -273,6 +273,12 @@ def central(
     # on nodes whose jump guard is on (k > 1), which the warning names.
     floors = [int(s["min_risk_set_size"]) for s in node_privacy_settings if s.get("min_risk_set_size") is not None]
     max_min_risk_set_size = max(floors) if floors else None
+    level_limits = [
+        int(s["plain_covariate_level_limit"])
+        for s in node_privacy_settings
+        if s.get("plain_covariate_level_limit") is not None
+    ]
+    max_plain_covariate_level_limit = max(level_limits) if level_limits else None
     guards_active = max_min_risk_set_change > 1 or time_binning or max_min_time_event_count > 1
     privacy_guards: dict = {
         "active": guards_active,
@@ -280,6 +286,7 @@ def central(
         "time_binning": time_binning,
         "max_min_time_event_count": max_min_time_event_count,
         "max_min_risk_set_size": max_min_risk_set_size,
+        "max_plain_covariate_level_limit": max_plain_covariate_level_limit,
     }
     guards_warning = None
     if guards_active:
